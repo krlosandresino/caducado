@@ -264,6 +264,21 @@
       };
     }
 
+    function obtenerEstadoCaducidad(valor) {
+      const texto = String(valor || "").trim();
+      const match = texto.match(/^(0[1-9]|1[0-2])\/(\d{4})$/);
+      if (!match) return "-";
+
+      const mes = parseInt(match[1], 10);
+      const anio = parseInt(match[2], 10);
+      const hoy = new Date();
+      const diffMeses = (anio - hoy.getFullYear()) * 12 + (mes - (hoy.getMonth() + 1));
+
+      if (diffMeses <= 3) return "Caducado";
+      if (diffMeses <= 6) return "Próximo";
+      return "Vigente";
+    }
+
     function formatearSemaforoCaducidad(valor) {
       const texto = String(valor || "").trim();
       const match = texto.match(/^(0[1-9]|1[0-2])\/(\d{4})$/);
@@ -593,7 +608,8 @@
         "Nombre": r.descripcion,
         "Ubicación": r.caja,
         "Cantidad": r.cantidad,
-        "Caducidad (Mes/Año)": r.detalles
+        "Caducidad (Mes/Año)": r.detalles,
+        "Estado": obtenerEstadoCaducidad(r.detalles)
       }));
 
       const worksheet = XLSX.utils.json_to_sheet(dataExportar);
@@ -767,7 +783,8 @@
           "Nombre": r.descripcion,
           "Ubicación": r.caja,
           "Cantidad": r.cantidad,
-          "Caducidad (Mes/Año)": r.detalles
+          "Caducidad (Mes/Año)": r.detalles,
+          "Estado": obtenerEstadoCaducidad(r.detalles)
         }));
 
         const worksheet = XLSX.utils.json_to_sheet(dataExportar);
