@@ -80,9 +80,9 @@
             </div>
 
             <div>
-              <label class="block text-xs font-bold text-gray-600 uppercase mb-1">Detalles / Observación</label>
-              <textarea id="detalle-input" rows="2" placeholder="Opcional: Lote, motivo, etc." 
-                class="w-full p-2 border border-gray-300 rounded focus:ring-2 focus:ring-red-500 focus:outline-none text-xs sm:text-base"></textarea>
+              <label class="block text-xs font-bold text-gray-600 uppercase mb-1">Caducidad (Mes/Año)</label>
+              <input type="text" id="detalle-input" inputmode="numeric" maxlength="7" pattern="(0[1-9]|1[0-2])\/[0-9]{4}" title="Ingresa el formato MM/AAAA, ejemplo: 06/2026" placeholder="Ej. 06/2026"
+                class="w-full p-2 border border-gray-300 rounded focus:ring-2 focus:ring-red-500 focus:outline-none font-mono text-xs sm:text-base" autocomplete="off"/>
             </div>
 
             <button type="submit" class="w-full bg-red-600 hover:bg-red-700 text-white font-bold py-2.5 px-4 rounded transition duration-150 shadow text-sm sm:text-base">
@@ -131,7 +131,7 @@
                 <th class="py-2.5 sm:py-3 px-1.5 sm:px-2">Descripción</th>
                 <th class="py-2.5 sm:py-3 px-1.5 sm:px-2">Caja</th>
                 <th class="py-2.5 sm:py-3 px-1.5 sm:px-2 text-center">Cant.</th>
-                <th class="py-2.5 sm:py-3 px-1.5 sm:px-2">Detalles</th>
+                <th class="py-2.5 sm:py-3 px-1.5 sm:px-2">Caducidad</th>
                 <th class="py-2.5 sm:py-3 px-1.5 sm:px-2 text-center">Acción</th>
               </tr>
             </thead>
@@ -182,7 +182,7 @@
               <th class="py-2.5 sm:py-3 px-1.5 sm:px-2">Descripción</th>
               <th class="py-2.5 sm:py-3 px-1.5 sm:px-2">Caja</th>
               <th class="py-2.5 sm:py-3 px-1.5 sm:px-2 text-center">Cant.</th>
-              <th class="py-2.5 sm:py-3 px-1.5 sm:px-2">Detalles</th>
+              <th class="py-2.5 sm:py-3 px-1.5 sm:px-2">Caducidad</th>
               <th class="py-2.5 sm:py-3 px-1.5 sm:px-2 text-center">Acción</th>
             </tr>
           </thead>
@@ -200,7 +200,7 @@
   <!-- Firebase Modular SDK Script -->
   <script type="module">
     import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js";
-    import { getDatabase, ref, push, set, remove, onValue, update } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-database.js";
+    import { getDatabase, ref, push, set, remove, onValue, update, get, query, limitToLast } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-database.js";
 
     // Configuración de Firebase
     const firebaseConfig = {
@@ -214,7 +214,10 @@
     };
 
     // Clave de seguridad requerida para eliminar registros
-    const CLAVE_ELIMINAR = "Oriflame2026";
+    const CLAVE_ELIMINAR = "2026";
+    const CACHE_MAESTRO_KEY = "caducados_maestro_cache_v1";
+    const CACHE_VERSION_KEY = "caducados_maestro_version_v1";
+    const LIMITE_HISTORIAL = 200;
 
     // Inicializar Firebase Realtime Database
     const app = initializeApp(firebaseConfig);
@@ -222,32 +225,138 @@
     
     // Referencias a la base de datos
     const maestroRef = ref(db, "maestro_excel");
+    const maestroVersionRef = ref(db, "configuracion/ultima_actualizacion_maestro");
     const caducadosRef = ref(db, "caducados_picking");
     const historialRef = ref(db, "historial_picking"); // Referencia independiente para el historial
+    const historialQuery = query(historialRef, limitToLast(LIMITE_HISTORIAL));
 
-    // Indicador de Estado
+    // Indicador de Estado en Tiempo Real (.info/connected)
     const statusDbEl = document.getElementById("status-db");
-    statusDbEl.textContent = "Conectado a la nube";
-    statusDbEl.className = "text-xs px-3 py-1 rounded-full bg-green-100 text-green-800 font-semibold";
+    onValue(ref(db, ".info/connected"), (snap) => {
+      if (snap.val() === true) {
+        statusDbEl.textContent = "Conectado a la base de datos";
+        statusDbEl.className = "text-xs px-3 py-1 rounded-full bg-green-100 text-green-800 font-semibold";
+      } else {
+        statusDbEl.textContent = "Sin conexión";
+        statusDbEl.className = "text-xs px-3 py-1 rounded-full bg-red-100 text-red-800 font-semibold";
+      }
+    });
 
     let maestroProductos = {};
     let registrosActuales = [];
     let historialRegistrosActuales = [];
 
-    // 1. ESCUCHAR MAESTRO DESDE FIREBASE
-    onValue(maestroRef, (snapshot) => {
-      const data = snapshot.val();
-      const statusEl = document.getElementById("excel-status");
+    // Utilidades de renderizado seguro, debounce y semáforo de caducidad (3 meses = caducado)
+    function escapeHtml(texto) {
+      return String(texto ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+    }
 
-      if (data) {
-        maestroProductos = data;
-        const total = Object.keys(data).length;
+    function debounce(fn, espera = 150) {
+      let timer;
+      return (...args) => {
+        clearTimeout(timer);
+        timer = setTimeout(() => fn(...args), espera);
+      };
+    }
+
+    function formatearSemaforoCaducidad(valor) {
+      const texto = String(valor || "").trim();
+      const match = texto.match(/^(0[1-9]|1[0-2])\/(\d{4})$/);
+      if (!match) return escapeHtml(texto || "-");
+
+      const mes = parseInt(match[1], 10);
+      const anio = parseInt(match[2], 10);
+      const hoy = new Date();
+      const diffMeses = (anio - hoy.getFullYear()) * 12 + (mes - (hoy.getMonth() + 1));
+
+      if (diffMeses <= 3) {
+        return `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-bold bg-red-100 text-red-700 whitespace-nowrap" title="Caducado (3 meses o menos)"><span class="w-2 h-2 rounded-full bg-red-600"></span>${texto}</span>`;
+      }
+      if (diffMeses <= 6) {
+        return `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-bold bg-amber-100 text-amber-800 whitespace-nowrap" title="Próximo a caducar (4 a 6 meses)"><span class="w-2 h-2 rounded-full bg-amber-500"></span>${texto}</span>`;
+      }
+      return `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-bold bg-green-100 text-green-700 whitespace-nowrap" title="Vigente (más de 6 meses)"><span class="w-2 h-2 rounded-full bg-green-600"></span>${texto}</span>`;
+    }
+
+    function actualizarEstadoMaestroUI() {
+      const statusEl = document.getElementById("excel-status");
+      const total = Object.keys(maestroProductos).length;
+      if (total > 0) {
         statusEl.textContent = `✅ Base cargada: ${total} productos disponibles.`;
         statusEl.className = "text-xs mt-2 font-medium text-green-600";
       } else {
-        maestroProductos = {};
         statusEl.textContent = "⚠️ No hay base de datos cargada.";
         statusEl.className = "text-xs mt-2 font-medium text-yellow-600";
+      }
+    }
+
+    function guardarMaestroEnCache(data, version) {
+      try {
+        localStorage.setItem(CACHE_MAESTRO_KEY, JSON.stringify(data));
+        if (version !== undefined && version !== null) {
+          localStorage.setItem(CACHE_VERSION_KEY, String(version));
+        }
+      } catch (err) {
+        // Si el navegador limita el almacenamiento local, continúa operando en memoria
+      }
+    }
+
+    // 1. CARGAR MAESTRO CON CACHÉ LOCAL Y CONTROL DE VERSIÓN EN FIREBASE
+    let versionLocal = null;
+    try {
+      const cacheGuardada = localStorage.getItem(CACHE_MAESTRO_KEY);
+      versionLocal = localStorage.getItem(CACHE_VERSION_KEY);
+      if (cacheGuardada) {
+        const parsed = JSON.parse(cacheGuardada);
+        if (parsed && typeof parsed === "object" && Object.keys(parsed).length > 0) {
+          maestroProductos = parsed;
+          actualizarEstadoMaestroUI();
+        }
+      }
+    } catch (err) {
+      maestroProductos = {};
+    }
+
+    async function descargarMaestroDesdeNube(versionRemota) {
+      try {
+        const snapshot = await get(maestroRef);
+        const data = snapshot.val();
+        if (data) {
+          maestroProductos = data;
+          const versionGuardar = versionRemota !== null && versionRemota !== undefined ? String(versionRemota) : "inicial";
+          versionLocal = versionGuardar;
+          guardarMaestroEnCache(data, versionGuardar);
+        } else {
+          maestroProductos = {};
+          try {
+            localStorage.removeItem(CACHE_MAESTRO_KEY);
+            localStorage.removeItem(CACHE_VERSION_KEY);
+          } catch (e) {}
+        }
+        actualizarEstadoMaestroUI();
+      } catch (err) {
+        if (Object.keys(maestroProductos).length === 0) {
+          const statusEl = document.getElementById("excel-status");
+          statusEl.textContent = "⚠️ Error al cargar la base de datos.";
+          statusEl.className = "text-xs mt-2 font-medium text-red-600";
+        }
+      }
+    }
+
+    onValue(maestroVersionRef, (snapshot) => {
+      const versionRemota = snapshot.val();
+      const tieneCache = Object.keys(maestroProductos).length > 0;
+      const versionCambio = versionRemota !== null && versionRemota !== undefined && String(versionRemota) !== String(versionLocal);
+
+      if (!tieneCache || versionCambio) {
+        descargarMaestroDesdeNube(versionRemota);
+      } else {
+        actualizarEstadoMaestroUI();
       }
     });
 
@@ -297,6 +406,14 @@
           statusEl.className = "text-xs mt-2 font-medium text-blue-600";
 
           update(maestroRef, updates)
+            .then(() => {
+              const nuevaVersion = Date.now();
+              Object.assign(maestroProductos, updates);
+              versionLocal = String(nuevaVersion);
+              guardarMaestroEnCache(maestroProductos, nuevaVersion);
+              actualizarEstadoMaestroUI();
+              return set(maestroVersionRef, nuevaVersion);
+            })
             .then(() => alert(`¡Base de datos actualizada! Se modificaron/agregaron ${conteoActualizados} productos.`))
             .catch((err) => alert("Error al actualizar la base de datos: " + err.message));
         } else {
@@ -316,6 +433,16 @@
     const codigoInput = document.getElementById("codigo-input");
     const cajaInput = document.getElementById("caja-input");
     const descripcionInput = document.getElementById("descripcion-input");
+    const detalleInput = document.getElementById("detalle-input");
+
+    detalleInput.addEventListener("input", function() {
+      let val = this.value.replace(/[^0-9]/g, '');
+      if (val.length > 6) val = val.slice(0, 6);
+      if (val.length > 2) {
+        val = val.slice(0, 2) + '/' + val.slice(2);
+      }
+      this.value = val;
+    });
 
     codigoInput.addEventListener("input", function() {
       this.value = this.value.replace(/[^0-9]/g, '');
@@ -341,9 +468,15 @@
       const caja = cajaInput.value.trim();
       const descripcion = descripcionInput.value.trim();
       const cantidad = parseInt(document.getElementById("cantidad-input").value, 10);
-      const detalles = document.getElementById("detalle-input").value.trim();
+      const detalles = detalleInput.value.trim();
 
       if (!codigo || isNaN(cantidad) || cantidad <= 0) return;
+
+      if (detalles !== "" && !/^(0[1-9]|1[0-2])\/\d{4}$/.test(detalles)) {
+        alert("Ingresa una fecha de caducidad completa en formato MM/AAAA (ejemplo: 06/2026).");
+        detalleInput.focus();
+        return;
+      }
 
       const nuevoRegistro = {
         codigo: codigo,
@@ -364,71 +497,87 @@
         .catch(err => alert("Error al guardar en Firebase: " + err.message));
     });
 
-    // 5. MOSTRAR REGISTROS ACTUALES EN TIEMPO REAL
+    // 5. MOSTRAR REGISTROS ACTUALES EN TIEMPO REAL (UN SOLO PINTADO + FILTRADO EN MEMORIA)
+    const tbodyRegistros = document.getElementById("tabla-registros");
+    const inputBuscador = document.getElementById("buscador-codigo");
+
+    function renderizarTablaRegistros() {
+      if (registrosActuales.length === 0) {
+        tbodyRegistros.innerHTML = `<tr><td colspan="7" class="text-center py-6 text-gray-400">Sin registros ingresados.</td></tr>`;
+        return;
+      }
+
+      const filtro = inputBuscador.value.trim().toUpperCase();
+      const listaFiltrada = [...registrosActuales]
+        .reverse()
+        .filter(item => !filtro || String(item.codigo || "").toUpperCase().includes(filtro));
+
+      if (listaFiltrada.length === 0) {
+        tbodyRegistros.innerHTML = `<tr><td colspan="7" class="text-center py-6 text-gray-400">No se encontraron coincidencias.</td></tr>`;
+        return;
+      }
+
+      const filasHtml = listaFiltrada.map(item => `
+        <tr class="border-b hover:bg-gray-50">
+          <td class="py-2 px-1.5 sm:px-2 text-xs text-gray-500">${escapeHtml(item.fechaHora || '-')}</td>
+          <td class="py-2 px-1.5 sm:px-2 font-mono font-bold text-gray-800">${escapeHtml(item.codigo)}</td>
+          <td class="py-2 px-1.5 sm:px-2 text-gray-700 text-xs">${escapeHtml(item.descripcion || '-')}</td>
+          <td class="py-2 px-1.5 sm:px-2 font-semibold text-gray-700">${escapeHtml(item.caja)}</td>
+          <td class="py-2 px-1.5 sm:px-2 text-center font-bold text-red-600">${escapeHtml(item.cantidad)}</td>
+          <td class="py-2 px-1.5 sm:px-2 text-gray-600 text-xs">${formatearSemaforoCaducidad(item.detalles)}</td>
+          <td class="py-2 px-1.5 sm:px-2 text-center">
+            <button data-id="${escapeHtml(item.id)}" class="btn-eliminar-item text-red-500 hover:text-red-700 hover:bg-red-50 p-1 rounded transition" title="Eliminar este registro">
+              🗑️
+            </button>
+          </td>
+        </tr>
+      `);
+
+      tbodyRegistros.innerHTML = filasHtml.join("");
+    }
+
+    // Delegación de eventos para eliminar en tabla de registros actuales
+    tbodyRegistros.addEventListener("click", function(e) {
+      const btn = e.target.closest(".btn-eliminar-item");
+      if (!btn) return;
+
+      const itemKey = btn.getAttribute("data-id");
+      const clave = prompt("Ingresa la clave para eliminar este registro:");
+      
+      if (clave === null) return;
+      
+      if (clave === CLAVE_ELIMINAR) {
+        const itemRef = ref(db, `caducados_picking/${itemKey}`);
+        remove(itemRef)
+          .catch(err => alert("Error al eliminar el registro: " + err.message));
+      } else {
+        alert("Clave incorrecta. No se eliminó el registro.");
+      }
+    });
+
     onValue(caducadosRef, (snapshot) => {
-      const tbody = document.getElementById("tabla-registros");
       const totalEl = document.getElementById("total-registros");
       const unidadesEl = document.getElementById("total-unidades");
-      tbody.innerHTML = "";
 
       const data = snapshot.val();
       if (!data) {
         registrosActuales = [];
-        tbody.innerHTML = `<tr><td colspan="7" class="text-center py-6 text-gray-400">Sin registros ingresados.</td></tr>`;
         totalEl.textContent = "0 registros";
         unidadesEl.textContent = "0 unidades.";
+        renderizarTablaRegistros();
         return;
       }
 
-      const listaConKeys = Object.keys(data).map(key => ({
+      registrosActuales = Object.keys(data).map(key => ({
         id: key,
         ...data[key]
       }));
 
-      registrosActuales = listaConKeys;
-      const listaVisual = [...registrosActuales].reverse();
-      
       const totalUnidades = registrosActuales.reduce((acc, curr) => acc + (Number(curr.cantidad) || 0), 0);
       totalEl.textContent = `${registrosActuales.length} registros`;
       unidadesEl.textContent = `${totalUnidades} unidades.`;
 
-      listaVisual.forEach(item => {
-        const tr = document.createElement("tr");
-        tr.className = "border-b hover:bg-gray-50";
-        tr.innerHTML = `
-          <td class="py-2 px-1.5 sm:px-2 text-xs text-gray-500">${item.fechaHora || '-'}</td>
-          <td class="py-2 px-1.5 sm:px-2 font-mono font-bold text-gray-800">${item.codigo}</td>
-          <td class="py-2 px-1.5 sm:px-2 text-gray-700 text-xs">${item.descripcion || '-'}</td>
-          <td class="py-2 px-1.5 sm:px-2 font-semibold text-gray-700">${item.caja}</td>
-          <td class="py-2 px-1.5 sm:px-2 text-center font-bold text-red-600">${item.cantidad}</td>
-          <td class="py-2 px-1.5 sm:px-2 text-gray-600 text-xs">${item.detalles}</td>
-          <td class="py-2 px-1.5 sm:px-2 text-center">
-            <button data-id="${item.id}" class="btn-eliminar-item text-red-500 hover:text-red-700 hover:bg-red-50 p-1 rounded transition" title="Eliminar este registro">
-              🗑️
-            </button>
-          </td>
-        `;
-        tbody.appendChild(tr);
-      });
-
-      document.querySelectorAll(".btn-eliminar-item").forEach(btn => {
-        btn.addEventListener("click", function() {
-          const itemKey = this.getAttribute("data-id");
-          const clave = prompt("Ingresa la clave para eliminar este registro:");
-          
-          if (clave === null) return;
-          
-          if (clave === CLAVE_ELIMINAR) {
-            const itemRef = ref(db, `caducados_picking/${itemKey}`);
-            remove(itemRef)
-              .catch(err => alert("Error al eliminar el registro: " + err.message));
-          } else {
-            alert("Clave incorrecta. No se eliminó el registro.");
-          }
-        });
-      });
-
-      aplicarFiltroBuscador();
+      renderizarTablaRegistros();
     });
 
     // 6. DESCARGAR REGISTROS ACTUALES A EXCEL
@@ -444,7 +593,7 @@
         "Nombre": r.descripcion,
         "Ubicación": r.caja,
         "Cantidad": r.cantidad,
-        "Observaciones": r.detalles
+        "Caducidad (Mes/Año)": r.detalles
       }));
 
       const worksheet = XLSX.utils.json_to_sheet(dataExportar);
@@ -475,44 +624,28 @@
       }
     });
 
-    // 8. BUSCADOR EN LA TABLA DE REGISTROS ACTUALES
-    const inputBuscador = document.getElementById("buscador-codigo");
-    
-    function aplicarFiltroBuscador() {
-      inputBuscador.value = inputBuscador.value.replace(/[^0-9]/g, '');
-
-      const filtro = inputBuscador.value.trim().toUpperCase();
-      const filas = document.querySelectorAll("#tabla-registros tr");
-
-      filas.forEach(fila => {
-        const celdaCodigo = fila.querySelectorAll("td")[1];
-        if (celdaCodigo) {
-          const textoCodigo = celdaCodigo.textContent || celdaCodigo.innerText;
-          if (textoCodigo.toUpperCase().includes(filtro)) {
-            fila.style.display = "";
-          } else {
-            fila.style.display = "none";
-          }
-        }
-      });
-    }
-
-    inputBuscador.addEventListener("input", aplicarFiltroBuscador);
+    // 8. BUSCADOR EN LA TABLA DE REGISTROS ACTUALES (CON DEBOUNCE 150ms)
+    const filtrarRegistrosDebounced = debounce(renderizarTablaRegistros, 150);
+    inputBuscador.addEventListener("input", function() {
+      this.value = this.value.replace(/[^0-9]/g, '');
+      filtrarRegistrosDebounced();
+    });
 
     // -------------------------------------------------------------
     // FUNCIONES DE HISTORIAL INDIVIDUAL / DETALLADO
     // -------------------------------------------------------------
 
-    // GUARDAR HISTORIAL INDIVIDUALIZADO
+    // GUARDAR HISTORIAL EN UNA SOLA ESCRITURA ATÓMICA
     document.getElementById("btn-guardar-historial").addEventListener("click", function() {
       if (registrosActuales.length === 0) {
         alert("No hay registros actuales para guardar.");
         return;
       }
 
-      // Copiamos individualmente cada registro al historial con timestamp
-      const promesas = registrosActuales.map(item => {
-        const itemHistorial = {
+      const loteHistorial = {};
+      registrosActuales.forEach(item => {
+        const nuevaClave = push(historialRef).key;
+        loteHistorial[nuevaClave] = {
           codigo: item.codigo,
           descripcion: item.descripcion,
           caja: item.caja,
@@ -520,128 +653,132 @@
           detalles: item.detalles,
           fechaHora: item.fechaHora || new Date().toLocaleString("es-EC")
         };
-        return push(historialRef, itemHistorial);
       });
 
-      Promise.all(promesas)
+      update(historialRef, loteHistorial)
         .then(() => alert("¡Se guardaron los registros!"))
         .catch(err => alert("Error al guardar en el historial: " + err.message));
     });
 
-    // MOSTRAR HISTORIAL REGISTRO POR REGISTRO EN TIEMPO REAL
-    onValue(historialRef, (snapshot) => {
-      const tbodyHistorial = document.getElementById("tabla-historial");
+    // MOSTRAR HISTORIAL EN TIEMPO REAL (LÍMITE 200 + UN SOLO PINTADO)
+    const tbodyHistorial = document.getElementById("tabla-historial");
+    const inputBuscadorHistorial = document.getElementById("buscador-codigo-historial");
+
+    function renderizarTablaHistorial() {
+      if (historialRegistrosActuales.length === 0) {
+        tbodyHistorial.innerHTML = `<tr><td colspan="7" class="text-center py-6 text-gray-400">No hay registros.</td></tr>`;
+        return;
+      }
+
+      const filtro = inputBuscadorHistorial.value.trim().toUpperCase();
+      const listaFiltrada = [...historialRegistrosActuales]
+        .reverse()
+        .filter(item => !filtro || String(item.codigo || "").toUpperCase().includes(filtro));
+
+      if (listaFiltrada.length === 0) {
+        tbodyHistorial.innerHTML = `<tr><td colspan="7" class="text-center py-6 text-gray-400">No se encontraron coincidencias.</td></tr>`;
+        return;
+      }
+
+      const filasHtml = listaFiltrada.map(item => `
+        <tr class="border-b hover:bg-gray-50">
+          <td class="py-2 px-1.5 sm:px-2 text-xs text-gray-500">${escapeHtml(item.fechaHora || '-')}</td>
+          <td class="py-2 px-1.5 sm:px-2 font-mono font-bold text-gray-800">${escapeHtml(item.codigo)}</td>
+          <td class="py-2 px-1.5 sm:px-2 text-gray-700 text-xs">${escapeHtml(item.descripcion || '-')}</td>
+          <td class="py-2 px-1.5 sm:px-2 font-semibold text-gray-700">${escapeHtml(item.caja)}</td>
+          <td class="py-2 px-1.5 sm:px-2 text-center font-bold text-red-600">${escapeHtml(item.cantidad)}</td>
+          <td class="py-2 px-1.5 sm:px-2 text-gray-600 text-xs">${formatearSemaforoCaducidad(item.detalles)}</td>
+          <td class="py-2 px-1.5 sm:px-2 text-center">
+            <button data-id="${escapeHtml(item.id)}" class="btn-eliminar-historial-item text-red-500 hover:text-red-700 hover:bg-red-50 p-1 rounded transition" title="Eliminar este registro">
+              🗑️
+            </button>
+          </td>
+        </tr>
+      `);
+
+      tbodyHistorial.innerHTML = filasHtml.join("");
+    }
+
+    // Delegación de eventos para eliminar en tabla de historial
+    tbodyHistorial.addEventListener("click", function(e) {
+      const btn = e.target.closest(".btn-eliminar-historial-item");
+      if (!btn) return;
+
+      const itemKey = btn.getAttribute("data-id");
+      const clave = prompt("Ingresa la clave para eliminar este registro del historial:");
+      
+      if (clave === null) return;
+      
+      if (clave === CLAVE_ELIMINAR) {
+        const itemRef = ref(db, `historial_picking/${itemKey}`);
+        remove(itemRef)
+          .catch(err => alert("Error al eliminar el registro: " + err.message));
+      } else {
+        alert("Clave incorrecta. No se eliminó el registro.");
+      }
+    });
+
+    onValue(historialQuery, (snapshot) => {
       const totalHistorialItemsEl = document.getElementById("total-historial-items");
       const totalHistorialUnidadesEl = document.getElementById("total-historial-unidades");
-      tbodyHistorial.innerHTML = "";
 
       const data = snapshot.val();
       if (!data) {
         historialRegistrosActuales = [];
-        tbodyHistorial.innerHTML = `<tr><td colspan="7" class="text-center py-6 text-gray-400">No hay registros.</td></tr>`;
         totalHistorialItemsEl.textContent = "0 registros";
         totalHistorialUnidadesEl.textContent = "0 unidades.";
+        renderizarTablaHistorial();
         return;
       }
 
-      const listaHistorial = Object.keys(data).map(key => ({
+      historialRegistrosActuales = Object.keys(data).map(key => ({
         id: key,
         ...data[key]
       }));
 
-      historialRegistrosActuales = listaHistorial;
-      const listaVisual = [...listaHistorial].reverse();
-
-      const totalUnidadesHistorial = listaHistorial.reduce((acc, curr) => acc + (Number(curr.cantidad) || 0), 0);
-      totalHistorialItemsEl.textContent = `${listaHistorial.length} registros`;
+      const totalUnidadesHistorial = historialRegistrosActuales.reduce((acc, curr) => acc + (Number(curr.cantidad) || 0), 0);
+      totalHistorialItemsEl.textContent = `${historialRegistrosActuales.length} registros`;
       totalHistorialUnidadesEl.textContent = `${totalUnidadesHistorial} unidades.`;
 
-      listaVisual.forEach(item => {
-        const tr = document.createElement("tr");
-        tr.className = "border-b hover:bg-gray-50";
-        tr.innerHTML = `
-          <td class="py-2 px-1.5 sm:px-2 text-xs text-gray-500">${item.fechaHora || '-'}</td>
-          <td class="py-2 px-1.5 sm:px-2 font-mono font-bold text-gray-800">${item.codigo}</td>
-          <td class="py-2 px-1.5 sm:px-2 text-gray-700 text-xs">${item.descripcion || '-'}</td>
-          <td class="py-2 px-1.5 sm:px-2 font-semibold text-gray-700">${item.caja}</td>
-          <td class="py-2 px-1.5 sm:px-2 text-center font-bold text-red-600">${item.cantidad}</td>
-          <td class="py-2 px-1.5 sm:px-2 text-gray-600 text-xs">${item.detalles}</td>
-          <td class="py-2 px-1.5 sm:px-2 text-center">
-            <button data-id="${item.id}" class="btn-eliminar-historial-item text-red-500 hover:text-red-700 hover:bg-red-50 p-1 rounded transition" title="Eliminar este registro">
-              🗑️
-            </button>
-          </td>
-        `;
-        tbodyHistorial.appendChild(tr);
-      });
-
-      // Evento para los botones de eliminar del historial
-      document.querySelectorAll(".btn-eliminar-historial-item").forEach(btn => {
-        btn.addEventListener("click", function() {
-          const itemKey = this.getAttribute("data-id");
-          const clave = prompt("Ingresa la clave para eliminar este registro del historial:");
-          
-          if (clave === null) return;
-          
-          if (clave === CLAVE_ELIMINAR) {
-            const itemRef = ref(db, `historial_picking/${itemKey}`);
-            remove(itemRef)
-              .catch(err => alert("Error al eliminar el registro: " + err.message));
-          } else {
-            alert("Clave incorrecta. No se eliminó el registro.");
-          }
-        });
-      });
-
-      aplicarFiltroBuscadorHistorial();
+      renderizarTablaHistorial();
     });
 
-    // BUSCADOR EN LA TABLA DE HISTORIAL
-    const inputBuscadorHistorial = document.getElementById("buscador-codigo-historial");
-    
-    function aplicarFiltroBuscadorHistorial() {
-      inputBuscadorHistorial.value = inputBuscadorHistorial.value.replace(/[^0-9]/g, '');
+    // BUSCADOR EN LA TABLA DE HISTORIAL (CON DEBOUNCE 150ms)
+    const filtrarHistorialDebounced = debounce(renderizarTablaHistorial, 150);
+    inputBuscadorHistorial.addEventListener("input", function() {
+      this.value = this.value.replace(/[^0-9]/g, '');
+      filtrarHistorialDebounced();
+    });
 
-      const filtro = inputBuscadorHistorial.value.trim().toUpperCase();
-      const filas = document.querySelectorAll("#tabla-historial tr");
-
-      filas.forEach(fila => {
-        const celdaCodigo = fila.querySelectorAll("td")[1];
-        if (celdaCodigo) {
-          const textoCodigo = celdaCodigo.textContent || celdaCodigo.innerText;
-          if (textoCodigo.toUpperCase().includes(filtro)) {
-            fila.style.display = "";
-          } else {
-            fila.style.display = "none";
-          }
+    // DESCARGAR EXCEL COMPLETO DEL HISTORIAL BAJO DEMANDA
+    document.getElementById("btn-exportar-historial").addEventListener("click", async function() {
+      try {
+        const snapshot = await get(historialRef);
+        const data = snapshot.val();
+        if (!data) {
+          alert("No hay registros para descargar.");
+          return;
         }
-      });
-    }
 
-    inputBuscadorHistorial.addEventListener("input", aplicarFiltroBuscadorHistorial);
+        const listaCompleta = Object.keys(data).map(key => data[key]);
+        const dataExportar = listaCompleta.map(r => ({
+          "Fecha y Hora": r.fechaHora,
+          "Código": r.codigo,
+          "Nombre": r.descripcion,
+          "Ubicación": r.caja,
+          "Cantidad": r.cantidad,
+          "Caducidad (Mes/Año)": r.detalles
+        }));
 
-    // DESCARGAR EXCEL SOLO DEL HISTORIAL
-    document.getElementById("btn-exportar-historial").addEventListener("click", function() {
-      if (historialRegistrosActuales.length === 0) {
-        alert("No hay registros para descargar.");
-        return;
+        const worksheet = XLSX.utils.json_to_sheet(dataExportar);
+        const workbook = XLSX.utils.book_new();
+        XLSX.utils.book_append_sheet(workbook, worksheet, "Historial Caducados");
+
+        const fechaNombre = new Date().toISOString().slice(0,10);
+        XLSX.writeFile(workbook, `Historial_Caducados_Picking_${fechaNombre}.xlsx`);
+      } catch (err) {
+        alert("Error al descargar el historial: " + err.message);
       }
-
-      const dataExportar = historialRegistrosActuales.map(r => ({
-        "Fecha y Hora": r.fechaHora,
-        "Código": r.codigo,
-        "Nombre": r.descripcion,
-        "Ubicación": r.caja,
-        "Cantidad": r.cantidad,
-        "Observaciones": r.detalles
-      }));
-
-      const worksheet = XLSX.utils.json_to_sheet(dataExportar);
-      const workbook = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(workbook, worksheet, "Historial Caducados");
-
-      const fechaNombre = new Date().toISOString().slice(0,10);
-      XLSX.writeFile(workbook, `Historial_Caducados_Picking_${fechaNombre}.xlsx`);
     });
 
     // ELIMINAR HISTORIAL (NO AFECTA REGISTROS ACTUALES)
