@@ -126,12 +126,12 @@
           <table class="w-full text-xs sm:text-sm text-left text-gray-600 min-w-[500px] sm:min-w-full">
             <thead class="text-xs text-gray-700 uppercase bg-gray-100 border-b">
               <tr>
-                <th class="py-2.5 sm:py-3 px-1.5 sm:px-2">Hora</th>
-                <th class="py-2.5 sm:py-3 px-1.5 sm:px-2">Código</th>
-                <th class="py-2.5 sm:py-3 px-1.5 sm:px-2">Descripción</th>
-                <th class="py-2.5 sm:py-3 px-1.5 sm:px-2">Caja</th>
-                <th class="py-2.5 sm:py-3 px-1.5 sm:px-2 text-center">Cant.</th>
-                <th class="py-2.5 sm:py-3 px-1.5 sm:px-2">Caducidad</th>
+                <th data-sort="fechaHora" class="py-2.5 sm:py-3 px-1.5 sm:px-2 cursor-pointer select-none hover:bg-gray-200 transition whitespace-nowrap">Hora <span class="sort-icon text-gray-400">↕</span></th>
+                <th data-sort="codigo" class="py-2.5 sm:py-3 px-1.5 sm:px-2 cursor-pointer select-none hover:bg-gray-200 transition whitespace-nowrap">Código <span class="sort-icon text-gray-400">↕</span></th>
+                <th data-sort="descripcion" class="py-2.5 sm:py-3 px-1.5 sm:px-2 cursor-pointer select-none hover:bg-gray-200 transition whitespace-nowrap">Descripción <span class="sort-icon text-gray-400">↕</span></th>
+                <th data-sort="caja" class="py-2.5 sm:py-3 px-1.5 sm:px-2 cursor-pointer select-none hover:bg-gray-200 transition whitespace-nowrap">Caja <span class="sort-icon text-gray-400">↕</span></th>
+                <th data-sort="cantidad" class="py-2.5 sm:py-3 px-1.5 sm:px-2 text-center cursor-pointer select-none hover:bg-gray-200 transition whitespace-nowrap">Cant. <span class="sort-icon text-gray-400">↕</span></th>
+                <th data-sort="detalles" class="py-2.5 sm:py-3 px-1.5 sm:px-2 cursor-pointer select-none hover:bg-gray-200 transition whitespace-nowrap">Caducidad <span class="sort-icon text-gray-400">↕</span></th>
                 <th class="py-2.5 sm:py-3 px-1.5 sm:px-2 text-center">Acción</th>
               </tr>
             </thead>
@@ -177,12 +177,12 @@
         <table class="w-full text-xs sm:text-sm text-left text-gray-600 min-w-[600px] sm:min-w-full">
           <thead class="text-xs text-gray-700 uppercase bg-gray-100 border-b">
             <tr>
-              <th class="py-2.5 sm:py-3 px-1.5 sm:px-2">Hora</th>
-              <th class="py-2.5 sm:py-3 px-1.5 sm:px-2">Código</th>
-              <th class="py-2.5 sm:py-3 px-1.5 sm:px-2">Descripción</th>
-              <th class="py-2.5 sm:py-3 px-1.5 sm:px-2">Caja</th>
-              <th class="py-2.5 sm:py-3 px-1.5 sm:px-2 text-center">Cant.</th>
-              <th class="py-2.5 sm:py-3 px-1.5 sm:px-2">Caducidad</th>
+              <th data-sort="fechaHora" class="py-2.5 sm:py-3 px-1.5 sm:px-2 cursor-pointer select-none hover:bg-gray-200 transition whitespace-nowrap">Hora <span class="sort-icon text-gray-400">↕</span></th>
+              <th data-sort="codigo" class="py-2.5 sm:py-3 px-1.5 sm:px-2 cursor-pointer select-none hover:bg-gray-200 transition whitespace-nowrap">Código <span class="sort-icon text-gray-400">↕</span></th>
+              <th data-sort="descripcion" class="py-2.5 sm:py-3 px-1.5 sm:px-2 cursor-pointer select-none hover:bg-gray-200 transition whitespace-nowrap">Descripción <span class="sort-icon text-gray-400">↕</span></th>
+              <th data-sort="caja" class="py-2.5 sm:py-3 px-1.5 sm:px-2 cursor-pointer select-none hover:bg-gray-200 transition whitespace-nowrap">Caja <span class="sort-icon text-gray-400">↕</span></th>
+              <th data-sort="cantidad" class="py-2.5 sm:py-3 px-1.5 sm:px-2 text-center cursor-pointer select-none hover:bg-gray-200 transition whitespace-nowrap">Cant. <span class="sort-icon text-gray-400">↕</span></th>
+              <th data-sort="detalles" class="py-2.5 sm:py-3 px-1.5 sm:px-2 cursor-pointer select-none hover:bg-gray-200 transition whitespace-nowrap">Caducidad <span class="sort-icon text-gray-400">↕</span></th>
               <th class="py-2.5 sm:py-3 px-1.5 sm:px-2 text-center">Acción</th>
             </tr>
           </thead>
@@ -246,7 +246,11 @@
     let registrosActuales = [];
     let historialRegistrosActuales = [];
 
-    // Utilidades de renderizado seguro, debounce y semáforo de caducidad (3 meses = caducado)
+    // Utilidades de renderizado seguro, debounce, ordenamiento eficiente y semáforo de caducidad (3 meses = caducado)
+    const collatorEs = new Intl.Collator("es", { numeric: true, sensitivity: "base" });
+    const ordenRegistros = { campo: null, dir: "asc" };
+    const ordenHistorial = { campo: null, dir: "asc" };
+
     function escapeHtml(texto) {
       return String(texto ?? "")
         .replace(/&/g, "&amp;")
@@ -262,6 +266,75 @@
         clearTimeout(timer);
         timer = setTimeout(() => fn(...args), espera);
       };
+    }
+
+    function parseFechaHoraMs(valor) {
+      const m = String(valor || "").match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})[,\s]+(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s*([ap])\.?\s*m\.?)?/i);
+      if (!m) return 0;
+      const dia = parseInt(m[1], 10);
+      const mes = parseInt(m[2], 10) - 1;
+      const anio = parseInt(m[3], 10);
+      let hora = parseInt(m[4], 10);
+      const min = parseInt(m[5], 10);
+      const seg = m[6] ? parseInt(m[6], 10) : 0;
+      if (m[7]) {
+        const ampm = m[7].toLowerCase();
+        if (ampm === "p" && hora < 12) hora += 12;
+        if (ampm === "a" && hora === 12) hora = 0;
+      }
+      return new Date(anio, mes, dia, hora, min, seg).getTime() || 0;
+    }
+
+    function parseCaducidadNum(valor) {
+      const match = String(valor || "").trim().match(/^(0[1-9]|1[0-2])\/(\d{4})$/);
+      if (!match) return null;
+      return parseInt(match[2], 10) * 12 + parseInt(match[1], 10);
+    }
+
+    function enriquecerRegistro(key, item) {
+      return {
+        id: key,
+        ...item,
+        _ts: parseFechaHoraMs(item.fechaHora),
+        _cad: parseCaducidadNum(item.detalles)
+      };
+    }
+
+    function ordenarLista(lista, estadoOrden) {
+      if (!estadoOrden.campo) return lista;
+      const campo = estadoOrden.campo;
+      const factor = estadoOrden.dir === "asc" ? 1 : -1;
+
+      return lista.sort((a, b) => {
+        if (campo === "fechaHora") {
+          if (a._ts !== b._ts) return (a._ts - b._ts) * factor;
+          return collatorEs.compare(a.id, b.id) * factor;
+        }
+        if (campo === "cantidad") {
+          return ((Number(a.cantidad) || 0) - (Number(b.cantidad) || 0)) * factor;
+        }
+        if (campo === "detalles") {
+          if (a._cad === null && b._cad === null) return 0;
+          if (a._cad === null) return 1;
+          if (b._cad === null) return -1;
+          return (a._cad - b._cad) * factor;
+        }
+        return collatorEs.compare(String(a[campo] || ""), String(b[campo] || "")) * factor;
+      });
+    }
+
+    function actualizarIconosOrden(theadEl, estadoOrden, colorActivo) {
+      theadEl.querySelectorAll("th[data-sort]").forEach(th => {
+        const icon = th.querySelector(".sort-icon");
+        if (!icon) return;
+        if (th.getAttribute("data-sort") === estadoOrden.campo) {
+          icon.textContent = estadoOrden.dir === "asc" ? "↑" : "↓";
+          icon.className = `sort-icon ${colorActivo} font-bold`;
+        } else {
+          icon.textContent = "↕";
+          icon.className = "sort-icon text-gray-400";
+        }
+      });
     }
 
     function obtenerEstadoCaducidad(valor) {
@@ -512,8 +585,9 @@
         .catch(err => alert("Error al guardar en Firebase: " + err.message));
     });
 
-    // 5. MOSTRAR REGISTROS ACTUALES EN TIEMPO REAL (UN SOLO PINTADO + FILTRADO EN MEMORIA)
+    // 5. MOSTRAR REGISTROS ACTUALES EN TIEMPO REAL (UN SOLO PINTADO + FILTRADO Y ORDEN EN MEMORIA)
     const tbodyRegistros = document.getElementById("tabla-registros");
+    const theadRegistros = tbodyRegistros.previousElementSibling;
     const inputBuscador = document.getElementById("buscador-codigo");
 
     function renderizarTablaRegistros() {
@@ -531,6 +605,8 @@
         tbodyRegistros.innerHTML = `<tr><td colspan="7" class="text-center py-6 text-gray-400">No se encontraron coincidencias.</td></tr>`;
         return;
       }
+
+      ordenarLista(listaFiltrada, ordenRegistros);
 
       const filasHtml = listaFiltrada.map(item => `
         <tr class="border-b hover:bg-gray-50">
@@ -550,6 +626,21 @@
 
       tbodyRegistros.innerHTML = filasHtml.join("");
     }
+
+    // Delegación de eventos para ordenar columnas en tabla de registros actuales
+    theadRegistros.addEventListener("click", function(e) {
+      const th = e.target.closest("th[data-sort]");
+      if (!th) return;
+      const campo = th.getAttribute("data-sort");
+      if (ordenRegistros.campo === campo) {
+        ordenRegistros.dir = ordenRegistros.dir === "asc" ? "desc" : "asc";
+      } else {
+        ordenRegistros.campo = campo;
+        ordenRegistros.dir = "asc";
+      }
+      actualizarIconosOrden(theadRegistros, ordenRegistros, "text-red-600");
+      renderizarTablaRegistros();
+    });
 
     // Delegación de eventos para eliminar en tabla de registros actuales
     tbodyRegistros.addEventListener("click", function(e) {
@@ -583,10 +674,7 @@
         return;
       }
 
-      registrosActuales = Object.keys(data).map(key => ({
-        id: key,
-        ...data[key]
-      }));
+      registrosActuales = Object.keys(data).map(key => enriquecerRegistro(key, data[key]));
 
       const totalUnidades = registrosActuales.reduce((acc, curr) => acc + (Number(curr.cantidad) || 0), 0);
       totalEl.textContent = `${registrosActuales.length} registros`;
@@ -676,8 +764,9 @@
         .catch(err => alert("Error al guardar en el historial: " + err.message));
     });
 
-    // MOSTRAR HISTORIAL EN TIEMPO REAL (LÍMITE 200 + UN SOLO PINTADO)
+    // MOSTRAR HISTORIAL EN TIEMPO REAL (LÍMITE 200 + UN SOLO PINTADO + ORDEN EN MEMORIA)
     const tbodyHistorial = document.getElementById("tabla-historial");
+    const theadHistorial = tbodyHistorial.previousElementSibling;
     const inputBuscadorHistorial = document.getElementById("buscador-codigo-historial");
 
     function renderizarTablaHistorial() {
@@ -695,6 +784,8 @@
         tbodyHistorial.innerHTML = `<tr><td colspan="7" class="text-center py-6 text-gray-400">No se encontraron coincidencias.</td></tr>`;
         return;
       }
+
+      ordenarLista(listaFiltrada, ordenHistorial);
 
       const filasHtml = listaFiltrada.map(item => `
         <tr class="border-b hover:bg-gray-50">
@@ -714,6 +805,21 @@
 
       tbodyHistorial.innerHTML = filasHtml.join("");
     }
+
+    // Delegación de eventos para ordenar columnas en tabla de historial
+    theadHistorial.addEventListener("click", function(e) {
+      const th = e.target.closest("th[data-sort]");
+      if (!th) return;
+      const campo = th.getAttribute("data-sort");
+      if (ordenHistorial.campo === campo) {
+        ordenHistorial.dir = ordenHistorial.dir === "asc" ? "desc" : "asc";
+      } else {
+        ordenHistorial.campo = campo;
+        ordenHistorial.dir = "asc";
+      }
+      actualizarIconosOrden(theadHistorial, ordenHistorial, "text-blue-600");
+      renderizarTablaHistorial();
+    });
 
     // Delegación de eventos para eliminar en tabla de historial
     tbodyHistorial.addEventListener("click", function(e) {
@@ -747,10 +853,7 @@
         return;
       }
 
-      historialRegistrosActuales = Object.keys(data).map(key => ({
-        id: key,
-        ...data[key]
-      }));
+      historialRegistrosActuales = Object.keys(data).map(key => enriquecerRegistro(key, data[key]));
 
       const totalUnidadesHistorial = historialRegistrosActuales.reduce((acc, curr) => acc + (Number(curr.cantidad) || 0), 0);
       totalHistorialItemsEl.textContent = `${historialRegistrosActuales.length} registros`;
